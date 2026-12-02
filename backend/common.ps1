@@ -67,7 +67,41 @@ function Get-PartList([string]$xml) {
     $rows
 }
 
-function F([float]$x) { $x.ToString("0.#####", $Inv) }
+function F([float]$x) { if ([float]::IsNaN($x) -or [float]::IsInfinity($x)) { return "0" }; $x.ToString("0.#####", $Inv) }   # NaN/Infinity is not JSON
+
+# Some game meshes have broken normals (NaN or zero length; e.g. s35 roof, altoa8 hood nix_h). The game copes; the page
+# can't (NaN makes the JSON unreadable). Such normals are rebuilt from the faces around the vertex.
+Add-Type -TypeDefinition @'
+public static class WsNormals {
+    public static int Fix(float[] p, float[] n, int[] t) {
+        int nv = p.Length / 3, bad = 0;
+        var isBad = new bool[nv];
+        for (int i = 0; i < nv; i++) {
+            float x = n[i*3], y = n[i*3+1], z = n[i*3+2];
+            if (float.IsNaN(x) || float.IsNaN(y) || float.IsNaN(z) || float.IsInfinity(x) || float.IsInfinity(y) || float.IsInfinity(z) || x*x + y*y + z*z < 1e-12f) { isBad[i] = true; bad++; }
+        }
+        if (bad == 0) return 0;
+        var acc = new double[nv * 3];
+        for (int k = 0; k + 2 < t.Length; k += 3) {
+            int a = t[k], b = t[k+1], c = t[k+2];
+            if (a >= nv || b >= nv || c >= nv) continue;
+            if (!isBad[a] && !isBad[b] && !isBad[c]) continue;
+            double ux = p[b*3]-p[a*3], uy = p[b*3+1]-p[a*3+1], uz = p[b*3+2]-p[a*3+2];
+            double vx = p[c*3]-p[a*3], vy = p[c*3+1]-p[a*3+1], vz = p[c*3+2]-p[a*3+2];
+            double fx = uy*vz - uz*vy, fy = uz*vx - ux*vz, fz = ux*vy - uy*vx;   // area-weighted face normal
+            if (double.IsNaN(fx + fy + fz)) continue;
+            foreach (int v in new[] { a, b, c }) { acc[v*3] += fx; acc[v*3+1] += fy; acc[v*3+2] += fz; }
+        }
+        for (int i = 0; i < nv; i++) {
+            if (!isBad[i]) continue;
+            double l = System.Math.Sqrt(acc[i*3]*acc[i*3] + acc[i*3+1]*acc[i*3+1] + acc[i*3+2]*acc[i*3+2]);
+            if (l < 1e-12) { n[i*3] = 0; n[i*3+1] = 0; n[i*3+2] = 1; continue; }
+            n[i*3] = (float)(acc[i*3] / l); n[i*3+1] = (float)(acc[i*3+1] / l); n[i*3+2] = (float)(acc[i*3+2] / l);
+        }
+        return bad;
+    }
+}
+'@
 
 # A parsed OmMesh as JSON: positions/uvs/normals flat, parts with global indices and draw-header bytes.
 function ConvertTo-MeshJson($mesh, [string]$label, [string]$mounts = "") {
@@ -79,8 +113,17 @@ function ConvertTo-MeshJson($mesh, [string]$label, [string]$mounts = "") {
     $first = $true
     foreach ($t in $mesh.TextureCoordinates) { if (-not $first) { [void]$sb.Append(',') }; $first = $false; [void]$sb.Append((F $t.X)).Append(',').Append((F $t.Y)) }
     [void]$sb.Append('],"normals":[')
+    $np = $mesh.Positions.Length
+    $nn = New-Object float[] ($np * 3); $pp = New-Object float[] ($np * 3)
+    for ($i = 0; $i -lt $np; $i++) {
+        $pp[$i*3] = $mesh.Positions[$i].X; $pp[$i*3+1] = $mesh.Positions[$i].Y; $pp[$i*3+2] = $mesh.Positions[$i].Z
+        if ($i -lt $mesh.Normals.Length) { $nn[$i*3] = $mesh.Normals[$i].X; $nn[$i*3+1] = $mesh.Normals[$i].Y; $nn[$i*3+2] = $mesh.Normals[$i].Z }
+    }
+    $tl = New-Object System.Collections.Generic.List[int]
+    foreach ($part in $mesh.Parts) { foreach ($ix in $part.Indices) { $tl.Add($part.BaseVertex + $ix) } }
+    if ($mesh.Normals.Length) { [void][WsNormals]::Fix($pp, $nn, $tl.ToArray()) }
     $first = $true
-    foreach ($n in $mesh.Normals) { if (-not $first) { [void]$sb.Append(',') }; $first = $false; [void]$sb.Append((F $n.X)).Append(',').Append((F $n.Y)).Append(',').Append((F $n.Z)) }
+    for ($i = 0; $i -lt $mesh.Normals.Length -and $i -lt $np; $i++) { if (-not $first) { [void]$sb.Append(',') }; $first = $false; [void]$sb.Append((F $nn[$i*3])).Append(',').Append((F $nn[$i*3+1])).Append(',').Append((F $nn[$i*3+2])) }
     [void]$sb.Append('],"parts":[')
     for ($i = 0; $i -lt $mesh.Parts.Length; $i++) {
         $part = $mesh.Parts[$i]

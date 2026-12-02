@@ -35,7 +35,7 @@ if ($null -ne $rcb) {
     Add-Type -Language CSharp -TypeDefinition @'
 using System; using System.Text; using System.Globalization;
 public static class WsRcb {
-    static string F(float v) { return v.ToString("0.#####", CultureInfo.InvariantCulture); }
+    static string F(float v) { return (float.IsNaN(v) || float.IsInfinity(v)) ? "0" : v.ToString("0.#####", CultureInfo.InvariantCulture); }   // NaN/Infinity is not JSON
     public static string ToJson(byte[] b, out string info) {
         if (b.Length < 60 || Encoding.ASCII.GetString(b, 0, 4) != "RCB1") throw new Exception("not an RCB1 file");
         var P = new StringBuilder(); var N = new StringBuilder(); var U = new StringBuilder(); var parts = new StringBuilder();

@@ -56,6 +56,9 @@ function ps(script, args, key) {
   return p;
 }
 const backend = n => path.join(ROOT, 'backend', n);
+// Bump when export_car.ps1 output changes: every cached car is exported again the next time it's opened.
+// 2 = broken (NaN) game normals rebuilt from the faces (they made some parts unreadable, e.g. s35 nix_h).
+const CAR_EXPORT_VERSION = 2;
 const cleanJmd = car => { const p = path.join(OUT, 'carmod', car, 'clean', car + '.jmd'); return fs.existsSync(p) ? p : null; };
 
 // ---- jobs (long tool runs with a live log)
@@ -142,7 +145,7 @@ const api = {
     const row = cars.find(r => r.name === car) || {};
     // a cleaned copy (Reshape > Clean texture) replaces the car everywhere in the workshop until it is undone
     const clean = cleanJmd(car), src = clean || row.path || path.join(GAME, 'Data', 'car', car + '.jmd');
-    const tagFile = path.join(CACHE, 'cars', car, 'source.txt'), tag = src + '|' + fs.statSync(src).mtimeMs;
+    const tagFile = path.join(CACHE, 'cars', car, 'source.txt'), tag = src + '|' + fs.statSync(src).mtimeMs + '|' + CAR_EXPORT_VERSION;
     const stale = fs.existsSync(f) && (!fs.existsSync(tagFile) || fs.readFileSync(tagFile, 'utf8') !== tag); // rebuilt package, cleaned / uncleaned
     if (!fs.existsSync(f) || stale || q.get('refresh')) {
       fs.rmSync(path.join(CACHE, 'cars', car), { recursive: true, force: true });
@@ -361,6 +364,39 @@ const api = {
     if (!/^[\w\-]+$/.test(car || '')) throw new Error('bad car');
     const r = path.join(OUT, 'carmod', car, 'clean', 'report.json');
     return cleanJmd(car) && fs.existsSync(r) ? Object.assign({ cleaned: true }, JSON.parse(fs.readFileSync(r, 'utf8'))) : { cleaned: false };
+  },
+
+  // Car stats (Data\car\carinfo.jmd): every car's values + the edits saved in out\carstats\<car>.json.
+  async 'GET /api/carstats'(q) {
+    const f = path.join(CACHE, 'catalog', 'carstats.json');
+    if (!fs.existsSync(f) || q.get('refresh')) await ps(backend('carstats.ps1'), ['-Mode', 'export'], 'carstats');
+    const dir = path.join(OUT, 'carstats'), edits = {};
+    if (fs.existsSync(dir)) for (const n of fs.readdirSync(dir)) if (n.endsWith('.json')) {
+      try { edits[n.slice(0, -5)] = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).values; } catch { /* broken file: ignored */ }
+    }
+    return { cars: JSON.parse(fs.readFileSync(f, 'utf8')), edits };
+  },
+
+  // Save one car's changed values ({} = back to the game's values).
+  async 'POST /api/carstats'(q, body) {
+    const car = String(body.car || '');
+    if (!/^[\w\-]+$/.test(car)) throw new Error('bad car');
+    const values = {};
+    for (const [k, v] of Object.entries(body.values || {})) {
+      if (!/^\w+$/.test(k) || /[<>&]/.test(String(v)) || String(v).length > 200) throw new Error('bad value for ' + k);
+      values[k] = String(v).trim();
+    }
+    const dir = path.join(OUT, 'carstats'), f = path.join(dir, car + '.json');
+    fs.mkdirSync(dir, { recursive: true });
+    if (!Object.keys(values).length) { fs.rmSync(f, { force: true }); return { ok: true, cleared: true }; }
+    fs.writeFileSync(f, JSON.stringify({ car, saved: new Date().toISOString(), values }, null, 2));
+    return { ok: true };
+  },
+
+  async 'POST /api/carstats/package'(q, body) {
+    const cars = (body.cars || []).filter(n => /^[\w\-]+$/.test(n));
+    if (!cars.length) throw new Error('Nothing chosen');
+    return startJob('car stats package', 'powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', backend('carstats.ps1'), '-Mode', 'package', '-Cars', cars.join(',')]);
   },
 
   async 'GET /api/job'(q) {

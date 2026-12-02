@@ -235,6 +235,27 @@ for the loaded car.
 **Tested on aventadorlb:** the speckles on the splitter, door jambs and headlight surrounds are gone. The hood vents
 keep a slightly stepped outline, because that's the model's own triangle edges and the picture holds no finer outline.
 
+### Car stats (`Data\car\carinfo.jmd`)
+
+Each car's handling values live in `carinfo.jmd`, one `<car>.xml` per car (228 game cars; our project cars from their
+own package's `carinfo.jmd`).
+- **Check:** cards for mass, torque, torque per tonne, rev limit, boost, top-gear limit and rank among all cars, plus a
+  gear chart (speed at the rev limit in each gear, from the gear ratios, final drive and traction radius; no drag, so
+  it's a comparison figure, not the in-game top speed).
+- **Compare** with another car, the class average or the all-cars average (▲ / ▼ per value).
+- **Edit** any value in the table. Changed rows turn amber; a value outside every game car's range is marked red.
+  **Copy all values** takes another car's set (not its emblem or engine sound). **Save edits** keeps only the values that
+  differ from the game in `out\carstats\<car>.json`.
+- **Build package:** a copy of the client's `carinfo.jmd` with the edits (only the text inside each changed tag; comments
+  and layout stay) → `out\package\carstats\Data\car\carinfo.jmd` + `FileInfo.0m`. A project car that isn't in the
+  client's `carinfo.jmd` gets its project xml added. Read-back check: edited values present, every other car byte-identical.
+
+What the data shows: most base values are the same for every car (torque 100, RPM 4000/6000, grip, steering, gears).
+Cars differ mainly in mass, drag, ride height and the `op…` option values (`opEG_Torque`, `opEG_RedRPM`, `opEG_MaxRPM`,
+boost options). "With option" figures add the `op…` value to the base; that is an assumption, not confirmed in game.
+The labels are read from the tag names. **Not tested in game**, and the game server may keep its own copy of these
+values (check the server side before relying on a change).
+
 ### Set effect
 
 1. Pick a set effect. The info line shows its **set-item option** (e.g. `US_LegendHorus`), where it sits (car, lamp or
@@ -310,6 +331,7 @@ Each **Build package** writes the client folder layout. Copy it over a **test co
 | Windshield | `workshop\out\package\glass\` | `glass.jmd`: + `<n>.png/_s.dds/.xml`, `icon/<n>.png`; `list.xml` + `<part id name tex/>`; `FileInfo.0m` |
 | Roof accessory | `workshop\out\package\lamp\` | `lamp.jmd`: + `<n>_0/1/2.0m`, `lamp_<n>.png/_s.dds`, `<n>.xml` (lampEffect), `icon/common_lamp_<n>.png`; `list.xml` + `<part id name mesh tex/>`; `FileInfo.0m` |
 | Wheels | `workshop\out\package\wheel\` | `wheel.jmd`: + `<n>.png/_s.dds`, `icon/common_wheel_<n>[wide].png`, (OBJ rims) `<n>_0/1/2.0m` and `<n>wide_0/1/2.0m`; `list.xml` + 2 rows `<part id name mesh tex/>`; `FileInfo.0m` |
+| Car stats | `workshop\out\package\carstats\` | `Data\car\carinfo.jmd`: the edited `<car>.xml` values (project cars added); `FileInfo.0m` |
 | Set effect | `workshop\out\package\effect\` | `Data\effect\effect.jmd`: + `relement\ws_<n>[_i].0m` and the new textures; `relement\relementeffect.xml` + effectGroup/effectItems; `relement\effectlink.xml` + `<option name='US_WS_<n>' …/>`; `FileInfo.0m` |
 
 How the packages are built:
@@ -378,6 +400,7 @@ All of these use the car's one 512×512 composed texture (`cartexture.fx`; slot 
 | `backend\package_effect.ps1` | Made set effects → copy of `effect.jmd` + `FileInfo.0m` (`out\package\effect\`) |
 | `backend\clean_texture.ps1` | Clean texture: detail triangles → solid palette swatches (split along colour edges), see-through kept, paint mask cleaned; cleaned car copy + package |
 | `backend\reshape.ps1` | Reshape: saves sculpted meshes (all LODs; `.0m` through the importer, `.rcb` patched), new body-kit sets, and the car package |
+| `backend\carstats.ps1` | Car stats: `-Mode export` (all cars' carinfo values → `cache\catalog\carstats.json`), `-Mode package` (saved edits → copy of `carinfo.jmd` + `FileInfo.0m`) |
 | `backend\export_tile.ps1` | One map tile → mesh (UV + render-map UV), props, textures and render maps (`cache\map\<area>\`) |
 | `backend\make_item.ps1` | Plate / windshield → game-named files in `out\<kind>\<name>\game\` |
 | `backend\make_lamp.ps1` | Roof accessory OBJ → `.0m` ×3 (JMDReader `OmObjImport.ReplaceCarGeometry` on copies of `taxi_box_<L>.0m`) + texture, xml, icon |

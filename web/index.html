@@ -17,7 +17,8 @@
     <button data-tab="roof">Roof accessory</button>
     <button data-tab="wheel">Wheels</button>
     <button data-tab="shape">Reshape</button>
-    <button data-tab="effect">Set effect</button>
+    <button data-tab="stats">Car stats</button>
+<button data-tab="effect">Set effect</button>
     <button data-tab="map">Map</button>
     <button data-tab="import">Import &amp; ask Claude</button>
   </nav>
@@ -369,6 +370,46 @@
     </div>
   </aside>
   <div class="stage"><div class="mapview"><canvas id="mapGl"></canvas><div class="vhelp muted">drag = turn · right-drag = move · wheel = zoom · double-click = reset</div><div id="mapBusy" class="busy hidden">loading…</div></div></div>
+</section>
+
+<!-- ================= CAR STATS ================= -->
+<section id="tab-stats" class="tab">
+  <aside class="side wide">
+    <div class="group">
+      <h3>Car</h3>
+      <input id="stSearch" placeholder="Search name, display name or CarID">
+      <select id="stList" size="9" class="list"></select>
+      <div id="stInfo" class="muted small"></div>
+    </div>
+    <div class="group">
+      <h3>Compare with</h3>
+      <select id="stCompare"><option value="">(none)</option><option value="@class">Class average</option><option value="@all">All cars average</option></select>
+    </div>
+    <div class="group">
+      <h3>Edit</h3>
+      <div class="muted small">Change values in the table; changed rows turn amber. Values outside every game car's range are marked red.</div>
+      <div class="row"><button id="stSave" class="primary">Save edits</button><button id="stUndo" class="ghost">Undo unsaved</button><button id="stReset" class="ghost">Back to game values</button></div>
+      <div class="row small"><label>Copy from <select id="stCopyFrom"></select></label><button id="stCopy" class="ghost">Copy all values</button></div>
+      <div id="stMsg" class="muted small"></div>
+    </div>
+    <div class="group">
+      <h3>Build package</h3>
+      <div class="muted small">Cars with saved edits. The package is a copy of the client's <code>carinfo.jmd</code> with them, plus <code>FileInfo.0m</code>.</div>
+      <div id="statsPkgList"></div>
+      <div class="row"><button id="stPkg">Build package</button></div>
+    </div>
+  </aside>
+  <div class="stage split">
+    <div class="stats-page">
+      <div id="stCards" class="stcards"></div>
+      <div class="group">
+        <h3>Gears</h3> <span class="muted small">speed at the rev limit in each gear (from the gear ratios, final drive and traction radius; no drag)</span>
+        <canvas id="stGears" width="900" height="170" class="stgears"></canvas>
+      </div>
+      <table id="stTable" class="sttable"></table>
+    </div>
+    <div class="panel-bottom"><pre id="statsLog" class="log"></pre></div>
+  </div>
 </section>
 
 <!-- ================= RESHAPE ================= -->

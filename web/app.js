@@ -45,6 +45,7 @@ qsa('#tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.tab === 'wheel' && !WHEELS.length) fillWheelBase();
   if (b.dataset.tab === 'effect' && !$('fxList').options.length) fillFxList();
   if (b.dataset.tab === 'map') mapOpen();
+  if (b.dataset.tab === 'stats') stOpen().catch(e => status('error: ' + e.message));
   viewer.tool = b.dataset.tab === 'shape' ? rsTool : null;
   document.querySelector('#viewerHost .vhelp').textContent = b.dataset.tab === 'shape' ? 'left-drag = brush · right-drag = turn · shift-drag = move · wheel = zoom' : 'drag = turn · right-drag = move · wheel = zoom · double-click = reset';
   if (b.dataset.tab === 'shape') { rsFill(); rsStart(); clStatus(); } else if (RS.ring) RS.ring.hidden = true;
@@ -1602,6 +1603,202 @@ async function refreshHandoffs() {
 }
 
 // ------------------------------------------------------------------ start
+// ------------------------------------------------------------------ car stats (Data\car\carinfo.jmd)
+// One xml per car. Base values are mostly the same for every car; the differences are mass, drag, ride height and the
+// op… "option" values. "With option" figures below add the op value on top of the base (an assumption, marked as such).
+const STAT_GROUPS = [
+  ['Body', [['BD_Mass', 'Mass', 'kg'], ['BD_Offset', 'Centre of mass offset', 'x y z'], ['SU_Height', 'Ride height', 'm'],
+    ['SU_Stable', 'Suspension stability', ''], ['EG_Drag', 'Air drag', '']]],
+  ['Engine', [['EG_Torque', 'Torque', ''], ['EG_RedRPM', 'Red-line RPM', 'rpm'], ['EG_MaxRPM', 'Rev limit', 'rpm'],
+    ['MS_BaseRPM', 'Base RPM', 'rpm'], ['EG_Fuel', 'Fuel use', ''], ['EG_TankSize', 'Fuel tank', ''], ['EG_Sound', 'Engine sound', '']]],
+  ['Gearbox', [['MS_Ratio', 'Gear ratios', '1st … 10th'], ['MS_DriveRatio', 'Final drive', ''], ['MS_TractionRadius', 'Traction radius', 'm'],
+    ['MS_UpRpmRate', 'Up-shift RPM rate', ''], ['MS_DownRpmRate', 'Down-shift RPM rate', ''], ['MS_LagTime', 'Shift lag', 's'],
+    ['MS_MinLevel', 'Gear level min', ''], ['MS_MaxLevel', 'Gear level max', '']]],
+  ['Grip & steering', [['TI_Mu', 'Tyre grip', ''], ['TI_Overact', 'Tyre over-reaction', ''], ['BK_Mu', 'Brake grip', ''],
+    ['ST_MaxAngle', 'Max steering angle', '°'], ['ST_Stiff', 'Steering stiffness', ''], ['ST_Power', 'Steering power', '']]],
+  ['Boost', [['BT_Power', 'Boost power', ''], ['BT_Duration', 'Boost time', 's'], ['BT_OverRPM', 'Boost over-RPM', ''],
+    ['BT_NeedSP', 'SP needed', ''], ['BT_SpentSP', 'SP spent', '']]],
+  ['Options (op…)', [['opEG_Torque', 'Option: torque', '+'], ['opEG_RedRPM', 'Option: red-line RPM', '+'], ['opEG_MaxRPM', 'Option: rev limit', '+'],
+    ['opEG_Fuel', 'Option: fuel', ''], ['opST_Power', 'Option: steering power', '+'], ['opTI_Mu', 'Option: tyre grip', '+'], ['opBK_Mu', 'Option: brake grip', '+'],
+    ['opBT_Duration', 'Option: boost time', '+'], ['opBT_Power', 'Option: boost power', '+'], ['opBT_OverRPM', 'Option: boost over-RPM', '+']]],
+  ['Garage', [['emblem', 'Emblem (maker)', ''], ['firstCarLevel', 'First car level', ''], ['firstTrunkSize', 'Trunk size at start', ''], ['maxTrunkSize', 'Trunk size max', '']]],
+];
+const ST = { cars: [], byName: {}, edits: {}, car: null, work: {}, range: {}, loaded: false };
+const stNum = v => (v !== undefined && v !== '' && /^-?[\d.]+$/.test(String(v).trim())) ? +v : null;
+const stClass = n => (CARS.find(c => c.name.toLowerCase() === n.toLowerCase()) || {}).classId || 0;
+const stRow = n => CARS.find(c => c.name.toLowerCase() === n.toLowerCase()) || {};
+const stGame = n => (ST.byName[n] || {}).values || {};
+const stCur = n => Object.assign({}, stGame(n), ST.edits[n] || {});   // game values + saved edits
+
+async function stOpen(refresh) {
+  if (ST.loaded && !refresh) return stFill();
+  status('reading car stats…');
+  const r = await api('/api/carstats' + (refresh ? '?refresh=1' : ''));
+  ST.cars = r.cars; ST.edits = r.edits; ST.byName = {}; ST.loaded = true;
+  for (const c of ST.cars) ST.byName[c.name] = c;
+  // range of every numeric value over the game's own cars (project cars left out)
+  ST.range = {};
+  for (const c of ST.cars) if (!c.project) for (const [k, v] of Object.entries(c.values)) {
+    const x = stNum(v); if (x === null) continue;
+    const r0 = ST.range[k] || (ST.range[k] = { min: x, max: x });
+    r0.min = Math.min(r0.min, x); r0.max = Math.max(r0.max, x);
+  }
+  const opts = ST.cars.map(c => c.name).sort().map(n => `<option value="${n}">${n}</option>`).join('');
+  $('stCompare').innerHTML = '<option value="">(none)</option><option value="@class">Class average</option><option value="@all">All cars average</option>' + opts;
+  $('stCopyFrom').innerHTML = opts;
+  status('ready');
+  stFill();
+  stPkgList();
+  if (!ST.car) stPick(ST.byName[S.car] ? S.car : ST.cars[0].name);
+}
+function stFill() {
+  const q = $('stSearch').value.toLowerCase();
+  $('stList').innerHTML = ST.cars.filter(c => { const r = stRow(c.name); return !q || c.name.toLowerCase().includes(q) || (r.display || '').toLowerCase().includes(q) || String(r.id) === q; })
+    .sort((a, b) => (!!b.project - !!a.project) || (!!ST.edits[b.name] - !!ST.edits[a.name]) || a.name.localeCompare(b.name))
+    .map(c => { const r = stRow(c.name); return `<option value="${c.name}">${ST.edits[c.name] ? '✎ ' : ''}${c.project ? '★ ' : ''}${r.display ? r.display + ' · ' : ''}${c.name}${r.id ? ' (' + r.id + ')' : ''}</option>`; }).join('');
+  if (ST.car) $('stList').value = ST.car;
+}
+$('stSearch').oninput = () => stFill();
+$('stList').onchange = e => stPick(e.target.value);
+$('stCompare').onchange = () => stDraw();
+
+function stDirty() { const c = stCur(ST.car); return Object.keys(ST.work).some(k => ST.work[k] !== (c[k] ?? '')); }
+function stPick(name) {
+  if (ST.car && ST.car !== name && stDirty() && !confirm('Leave ' + ST.car + ' without saving the changes?')) { $('stList').value = ST.car; return; }
+  ST.car = name; ST.work = Object.assign({}, stCur(name));
+  const r = stRow(name), c = ST.byName[name];
+  $('stInfo').innerHTML = `${r.display || name} · CarID ${r.id ?? '?'} · class ${stClass(name)}` + (c.project ? ` · from project <code>${c.project}</code>` : '') +
+    (ST.edits[name] ? ` · <b style="color:var(--accent)">${Object.keys(ST.edits[name]).length} saved edit(s)</b>` : '');
+  $('stList').value = name; $('stMsg').textContent = '';
+  stDraw();
+}
+
+// Figures from a value set. "opt" adds the op… values on top (assumed, see above).
+function stFigures(v) {
+  const n = k => stNum(v[k]) ?? 0;
+  const mass = n('BD_Mass') || 1;
+  const torque = n('EG_Torque'), torqueOpt = torque + n('opEG_Torque');
+  const rev = n('EG_MaxRPM'), revOpt = rev + n('opEG_MaxRPM');
+  const ratios = String(v.MS_Ratio || '').trim().split(/\s+/).map(Number).filter(x => x > 0);
+  const drive = n('MS_DriveRatio') || 1, r = n('MS_TractionRadius');
+  const gear = rpm => ratios.map(g => rpm / 60 * 2 * Math.PI * r / (g * drive) * 3.6);
+  return { mass, torque, torqueOpt, tpt: torque / mass * 1000, tptOpt: torqueOpt / mass * 1000, rev, revOpt,
+    boost: n('BT_Power'), boostOpt: n('BT_Power') + n('opBT_Power'), boostTime: n('BT_Duration') + n('opBT_Duration'),
+    gears: gear(rev), gearsOpt: gear(revOpt), grip: n('TI_Mu'), drag: n('EG_Drag') };
+}
+function stAverage(names) {
+  const out = {}, cnt = {};
+  for (const nm of names) for (const [k, v] of Object.entries(stCur(nm))) {
+    const x = stNum(v);
+    if (x === null) { if (!(k in out)) out[k] = v; continue; }
+    out[k] = (typeof out[k] === 'number' ? out[k] : 0) + x; cnt[k] = (cnt[k] || 0) + 1;
+  }
+  for (const k in cnt) out[k] = +(out[k] / cnt[k]).toFixed(4);
+  return out;
+}
+function stCompareSet() {
+  const c = $('stCompare').value;
+  if (!c) return null;
+  if (c === '@all') return { label: 'all cars avg', v: stAverage(ST.cars.filter(x => !x.project).map(x => x.name)) };
+  if (c === '@class') { const k = stClass(ST.car); return { label: 'class ' + k + ' avg', v: stAverage(ST.cars.filter(x => !x.project && stClass(x.name) === k).map(x => x.name)) }; }
+  return { label: c, v: stCur(c) };
+}
+const stFmt = (x, d = 0) => (x === null || x === undefined || isNaN(x)) ? '–' : (+x).toLocaleString('en-US', { maximumFractionDigits: d });
+function stRank(name, f) {   // place among the game's cars by torque per tonne with option (1 = best)
+  const vals = ST.cars.filter(c => !c.project || c.name === name).map(c => [c.name, stFigures(c.name === name ? ST.work : stCur(c.name)).tptOpt]).sort((a, b) => b[1] - a[1]);
+  return [vals.findIndex(x => x[0] === name) + 1, vals.length];
+}
+
+function stDraw() {
+  if (!ST.car) return;
+  const f = stFigures(ST.work), cmp = stCompareSet(), g = stFigures(stCur(ST.car)) , cf = cmp ? stFigures(cmp.v) : null;
+  const [rank, of] = stRank(ST.car);
+  const card = (t, val, sub, base) => `<div class="stcard"><div class="muted small">${t}</div><div class="big">${val}</div><div class="muted small">${sub || ''}</div>${base ? `<div class="small">${base}</div>` : ''}</div>`;
+  const vs = (a, b, d = 0) => cf === null ? '' : `<span class="${a > b ? 'up' : a < b ? 'down' : 'muted'}">${cmp.label}: ${stFmt(b, d)}</span>`;
+  $('stCards').innerHTML =
+    card('Mass', stFmt(f.mass) + ' kg', 'drag ' + stFmt(f.drag, 2), cf && `<span class="${f.mass < cf.mass ? 'up' : f.mass > cf.mass ? 'down' : 'muted'}">${cmp.label}: ${stFmt(cf.mass)} kg</span>`) +
+    card('Torque', stFmt(f.torque) + ' <span class="muted small">+ ' + stFmt(f.torqueOpt - f.torque) + ' option</span>', 'with option ' + stFmt(f.torqueOpt), vs(f.torqueOpt, cf && cf.torqueOpt)) +
+    card('Torque per tonne', stFmt(f.tptOpt, 1), 'with option · base ' + stFmt(f.tpt, 1), vs(f.tptOpt, cf && cf.tptOpt, 1)) +
+    card('Rev limit', stFmt(f.revOpt) + ' rpm', 'with option · base ' + stFmt(f.rev), vs(f.revOpt, cf && cf.revOpt)) +
+    card('Boost', stFmt(f.boostOpt), stFmt(f.boostTime, 1) + ' s with option', vs(f.boostOpt, cf && cf.boostOpt)) +
+    card('Top gear limit', stFmt(f.gearsOpt[f.gearsOpt.length - 1]) + ' km/h', 'rev limit in top gear, no drag', vs(f.gearsOpt[f.gearsOpt.length - 1], cf && cf.gearsOpt[cf.gearsOpt.length - 1])) +
+    card('Rank', rank + ' / ' + of, 'by torque per tonne (with option)', '');
+  // table
+  const known = new Set(STAT_GROUPS.flatMap(gr => gr[1].map(x => x[0])));
+  const other = Object.keys(ST.work).filter(k => !known.has(k)).map(k => [k, k, '']);
+  const game = stGame(ST.car), saved = stCur(ST.car);
+  let h = `<tr><th>Value</th><th>Tag</th><th>This car</th><th>Game value</th>${cmp ? `<th>${cmp.label}</th>` : ''}<th>Game cars range</th></tr>`;
+  for (const [title, rows] of [...STAT_GROUPS, ...(other.length ? [['Other', other]] : [])]) {
+    h += `<tr class="grp"><td colspan="${cmp ? 6 : 5}">${title}</td></tr>`;
+    for (const [k, label, unit] of rows) {
+      if (!(k in ST.work) && !(k in game)) continue;
+      const v = ST.work[k] ?? '', x = stNum(v), rg = ST.range[k];
+      const out = x !== null && rg && (x < rg.min || x > rg.max);
+      const cls = [v !== (saved[k] ?? '') ? 'unsaved' : '', (ST.edits[ST.car] || {})[k] !== undefined ? 'edited' : '', out ? 'out' : ''].join(' ');
+      const wide = String(v).length > 12;
+      const cv = cmp ? cmp.v[k] : undefined, cx = stNum(cv);
+      const diff = cmp && x !== null && cx !== null && x !== cx ? `<span class="${x > cx ? 'up' : 'down'}">${x > cx ? '▲' : '▼'}</span> ` : '';
+      h += `<tr class="${cls}"><td>${label}${unit ? ' <span class="muted small">' + unit + '</span>' : ''}</td><td><code>${k}</code></td>` +
+        `<td><input data-k="${k}" value="${String(v).replace(/"/g, '&quot;')}" class="${wide ? 'wide' : 'num'}"></td><td class="muted">${game[k] ?? '<i>none</i>'}</td>` +
+        (cmp ? `<td>${diff}${typeof cv === 'number' ? stFmt(cv, 3) : (cv ?? '–')}</td>` : '') +
+        `<td class="muted small">${rg ? (rg.min === rg.max ? 'all ' + stFmt(rg.min, 4) : stFmt(rg.min, 4) + ' … ' + stFmt(rg.max, 4)) : ''}${out ? ' <b class="down">outside</b>' : ''}</td></tr>`;
+    }
+  }
+  $('stTable').innerHTML = h;
+  qsa('#stTable input').forEach(i => i.onchange = () => { ST.work[i.dataset.k] = i.value.trim(); stDraw(); });
+  stGearChart(f, cf, cmp);
+}
+
+function stGearChart(f, cf, cmp) {
+  const cv = $('stGears'), w = cv.clientWidth || 900, h = 170;
+  cv.width = w; cv.height = h;
+  const g = cv.getContext('2d'), sets = [[f.gearsOpt, '#d9a24f']].concat(cf ? [[cf.gearsOpt, '#6f8fb8']] : []);
+  const n = Math.max(...sets.map(s => s[0].length)), max = Math.max(1, ...sets.flatMap(s => s[0]));
+  g.clearRect(0, 0, w, h); g.font = '11px Segoe UI'; g.fillStyle = '#7c8697';
+  const bw = (w - 40) / n;
+  sets.forEach(([sp, col], si) => sp.forEach((s, i) => {
+    const x = 30 + i * bw + si * bw * 0.42 + bw * 0.08, bh = s / max * (h - 52);
+    g.fillStyle = col; g.fillRect(x, h - 20 - bh, bw * 0.38, bh);
+    g.fillStyle = '#c8ced8'; g.fillText(Math.round(s), x, h - 24 - bh);
+  }));
+  g.fillStyle = '#7c8697';
+  for (let i = 0; i < n; i++) g.fillText((i + 1) + '', 30 + i * bw + bw * 0.4, h - 5);
+  g.fillText('km/h', 0, 12);
+  if (cmp) { g.fillStyle = '#d9a24f'; g.fillText('■ ' + ST.car, 40, 12); g.fillStyle = '#6f8fb8'; g.fillText('■ ' + cmp.label, 50 + g.measureText('■ ' + ST.car).width, 12); }
+}
+
+$('stUndo').onclick = () => { ST.work = Object.assign({}, stCur(ST.car)); stDraw(); $('stMsg').textContent = 'Unsaved changes dropped.'; };
+$('stReset').onclick = () => { ST.work = Object.assign({}, stGame(ST.car)); stDraw(); $('stMsg').textContent = 'Game values back in the table. Save edits to keep it that way.'; };
+$('stCopy').onclick = () => {
+  const src = stCur($('stCopyFrom').value);
+  for (const k of Object.keys(src)) if (k !== 'emblem' && k !== 'EG_Sound') ST.work[k] = src[k];
+  stDraw(); $('stMsg').textContent = 'Copied ' + $('stCopyFrom').value + "'s values (not emblem or sound). Not saved yet.";
+};
+$('stSave').onclick = async () => {
+  const game = stGame(ST.car), values = {};
+  for (const [k, v] of Object.entries(ST.work)) {
+    if (/[<>&]/.test(v)) { $('stMsg').textContent = k + ': < > & are not allowed'; return; }
+    if (stNum(game[k]) !== null && v !== '' && stNum(v) === null) { $('stMsg').textContent = k + ': needs a number'; return; }
+    if (k === 'MS_Ratio' && !/^\s*[\d.]+(\s+[\d.]+)*\s*$/.test(v)) { $('stMsg').textContent = 'MS_Ratio: numbers separated by spaces'; return; }
+    if (v !== (game[k] ?? '')) values[k] = v;
+  }
+  try {
+    await api('/api/carstats', { car: ST.car, values });
+    if (Object.keys(values).length) ST.edits[ST.car] = values; else delete ST.edits[ST.car];
+    stFill(); stPkgList(); stPick(ST.car);
+    $('stMsg').textContent = Object.keys(values).length ? 'Saved ' + Object.keys(values).length + ' changed value(s) in out\\carstats\\' + ST.car + '.json' : 'No changes left: the saved edits were removed.';
+  } catch (e) { $('stMsg').textContent = 'error: ' + e.message; }
+};
+function stPkgList() {
+  const names = Object.keys(ST.edits).sort();
+  $('statsPkgList').innerHTML = names.length ? names.map(n => `<label class="check"><input type="checkbox" value="${n}" checked> ${n} <span class="muted small">${Object.keys(ST.edits[n]).length} value(s)</span></label>`).join('') : '<span class="muted small">No saved edits yet.</span>';
+}
+$('stPkg').onclick = async () => {
+  const cars = qsa('#statsPkgList input:checked').map(i => i.value);
+  try { const job = await api('/api/carstats/package', { cars }); await runJob(job, $('statsLog')); } catch (e) { $('statsLog').textContent = 'error: ' + e.message; }
+};
+window.addEventListener('resize', debounce(() => { if (ST.car && $('tab-stats').classList.contains('on')) stDraw(); }, 200));
+
 (async () => {
   try {
     await initCars();
